@@ -1,6 +1,3 @@
-//1.getAxtree always open a new session therfore asking for login again and again 
-//2.getAxtree created the user profile and now no need to login again and again
-
 import { chromium } from 'playwright';
 
 // 1. Point to a dedicated local folder to store cookies/login state
