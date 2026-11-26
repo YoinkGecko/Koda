@@ -2,7 +2,7 @@ import { context } from './sharedContext.js';
 import fs from 'fs';
 import path from 'path';
 
-async function scrapeGmailIds() {
+async function scrapeGmailIds(limit = 25) {
   const page = await context.newPage();
 
   try {
@@ -12,11 +12,13 @@ async function scrapeGmailIds() {
     await page.waitForSelector('tr.zA', { timeout: 120000 });
     await page.waitForTimeout(400);
 
-    const emails = await page.evaluate(() => {
+    const emails = await page.evaluate((maxItems) => {
       const rows = document.querySelectorAll('tr.zA');
       const results = [];
 
-      rows.forEach((row) => {
+      for (const row of rows) {
+        if (results.length >= maxItems) break;
+
         const idElement = row.querySelector('[data-legacy-thread-id]');
         const subjectElement = row.querySelector('span.bog');
 
@@ -30,10 +32,10 @@ async function scrapeGmailIds() {
             url: `https://mail.google.com/mail/u/0/#inbox/${threadId}`,
           });
         }
-      });
+      }
 
       return results;
-    });
+    }, limit);
 
     // Ensure the ./gmail folder exists relative to your project root
     const outputDir = path.resolve('./gmail');
@@ -41,7 +43,7 @@ async function scrapeGmailIds() {
 
     const outputPath = path.join(outputDir, 'gmail_ids.json');
     fs.writeFileSync(outputPath, JSON.stringify(emails, null, 2));
-    console.log(`Saved output to ${outputPath}`);
+    console.log(`Saved ${emails.length} emails to ${outputPath}`);
 
     return emails;
   } finally {
@@ -49,6 +51,6 @@ async function scrapeGmailIds() {
   }
 }
 
-// Call the function
-await scrapeGmailIds();
+// Call the function for the 25 most recent emails
+await scrapeGmailIds(25);
 await context.close();
