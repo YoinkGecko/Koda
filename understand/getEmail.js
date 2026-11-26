@@ -1,59 +1,54 @@
-import { chromium } from 'playwright';
+import { context } from './sharedContext.js';
 import fs from 'fs';
+import path from 'path';
 
-(async () => {
-  // Stores your login session locally so you don't get blocked by Google's bot detection
-  const userDataDir = './gmail_chrome_profile';
-
-  const context = await chromium.launchPersistentContext(userDataDir, {
-    headless: false, // Keep false so you can log in on the first run
-    args: [
-      '--disable-blink-features=AutomationControlled', // Reduces automated browser flags
-    ],
-  });
-
+async function scrapeGmailIds() {
   const page = await context.newPage();
-  await page.goto('https://mail.google.com/mail/u/0/#inbox');
 
-  console.log('Waiting for Gmail inbox to load (log in manually if prompted)...');
+  try {
+    await page.goto('https://mail.google.com/mail/u/0/#inbox');
 
-  // Wait until the inbox email rows (tr.zA) appear (gives you 2 minutes to log in on first run)
-  await page.waitForSelector('tr.zA', { timeout: 120000 });
+    console.log('Waiting for Gmail inbox to load...');
+    await page.waitForSelector('tr.zA', { timeout: 120000 });
+    await page.waitForTimeout(400);
 
-  // Give the dynamic attributes a brief moment to finish populating
-  await page.waitForTimeout(2000);
+    const emails = await page.evaluate(() => {
+      const rows = document.querySelectorAll('tr.zA');
+      const results = [];
 
-  // Extract subjects and FMfcgz... IDs from the visible inbox rows
-  const emails = await page.evaluate(() => {
-    const rows = document.querySelectorAll('tr.zA');
-    const results = [];
+      rows.forEach((row) => {
+        const idElement = row.querySelector('[data-legacy-thread-id]');
+        const subjectElement = row.querySelector('span.bog');
 
-    rows.forEach((row) => {
-      // Gmail stores the legacy/web thread ID on a span inside the row
-      const idElement = row.querySelector('[data-legacy-thread-id]');
-      const subjectElement = row.querySelector('span.bog');
+        const threadId = idElement ? idElement.getAttribute('data-legacy-thread-id') : null;
+        const subject = subjectElement ? subjectElement.innerText.trim() : '(No Subject)';
 
-      const threadId = idElement ? idElement.getAttribute('data-legacy-thread-id') : null;
-      const subject = subjectElement ? subjectElement.innerText.trim() : '(No Subject)';
+        if (threadId) {
+          results.push({
+            id: threadId,
+            subject: subject,
+            url: `https://mail.google.com/mail/u/0/#inbox/${threadId}`,
+          });
+        }
+      });
 
-      if (threadId) {
-        results.push({
-          id: threadId,
-          subject: subject,
-          url: `https://mail.google.com/mail/u/0/#inbox/${threadId}`,
-        });
-      }
+      return results;
     });
 
-    return results;
-  });
+    // Ensure the ./gmail folder exists relative to your project root
+    const outputDir = path.resolve('./gmail');
+    fs.mkdirSync(outputDir, { recursive: true });
 
-  console.log(`Extracted ${emails.length} emails:`);
-  console.table(emails);
+    const outputPath = path.join(outputDir, 'gmail_ids.json');
+    fs.writeFileSync(outputPath, JSON.stringify(emails, null, 2));
+    console.log(`Saved output to ${outputPath}`);
 
-  // Save to JSON
-  fs.writeFileSync('gmail_ids.json', JSON.stringify(emails, null, 2));
-  console.log('Saved output to gmail_ids.json');
+    return emails;
+  } finally {
+    await page.close();
+  }
+}
 
-  await context.close();
-})();
+// Call the function
+await scrapeGmailIds();
+await context.close();
