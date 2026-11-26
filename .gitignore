@@ -1,5 +1,6 @@
 /node_modules
 .aim
+.aim_gmail
 
 /whatsapp-bot/node_modules
 /whatsapp-bot/auth_info
