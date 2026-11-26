@@ -41,7 +41,7 @@ async function scrapeGmailIds(limit = 25) {
     const outputDir = path.resolve('./gmail');
     fs.mkdirSync(outputDir, { recursive: true });
 
-    const outputPath = path.join(outputDir, 'gmail_ids.json');
+    const outputPath = path.join(outputDir, 'recent_mail_ids.json');
     fs.writeFileSync(outputPath, JSON.stringify(emails, null, 2));
     console.log(`Saved ${emails.length} emails to ${outputPath}`);
 
