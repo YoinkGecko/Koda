@@ -4,5 +4,11 @@
 
 /whatsapp-bot/node_modules
 /whatsapp-bot/auth_info
+
 /understand/playwright-chrome-profile
+
 /understand/gmail/recent_mail_ids.json
+/understand/gmail/credentials.json
+/understand/gmail/token.json
+/understand/gmail/node_modules
+
