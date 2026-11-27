@@ -5,10 +5,10 @@
 /whatsapp-bot/node_modules
 /whatsapp-bot/auth_info
 
-/understand/playwright-chrome-profile
+/src/playwright-chrome-profile
 
-/understand/gmail/recent_mail_ids.json
-/understand/gmail/credentials.json
-/understand/gmail/token.json
-/understand/gmail/node_modules
+/src/gmail/recent_mail_ids.json
+/src/gmail/credentials.json
+/src/gmail/token.json
+/src/gmail/node_modules
 
