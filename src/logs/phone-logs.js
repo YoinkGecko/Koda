@@ -1,19 +1,17 @@
 import dotenv from "dotenv";
-
 dotenv.config({ path: new URL("../.env", import.meta.url) });
 
-const topic = process.env.TOPIC;
+const topic = process.env.LOGS_TOPIC;
 
 if (!topic) {
   throw new Error("Missing TOPIC in .env");
 }
 
-async function sendPhoneAlert(message, title = "Node Alert",priority) {
+async function log(message) {
   const res = await fetch(`https://ntfy.sh/${topic}`, {
     method: "POST",
     headers: {
-      Title: title,
-      Priority: priority ?? "high",
+      Priority: "default",
     },
     body: message,
   });
@@ -22,7 +20,6 @@ async function sendPhoneAlert(message, title = "Node Alert",priority) {
   }
 }
 
-//await sendPhoneAlert("Hello kush", "kartikeya auto notification");
+await log("log4");
 
-
-export {sendPhoneAlert};
+export { log };

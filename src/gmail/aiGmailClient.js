@@ -1,4 +1,4 @@
-import { sendPhoneAlert } from "../notify/notify-phone.js";
+import { sendPhoneAlert } from "../logs/phone-logs.js";
 import {
   getGmailClient,
   searchEmails,

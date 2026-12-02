@@ -1,7 +1,7 @@
 import dotenv from "dotenv";
 dotenv.config({ path: new URL("../.env", import.meta.url) });
 
-const topic = process.env.TOPIC;
+const topic = process.env.APPROVAL_TOPIC;
 if (!topic) {
   throw new Error("Missing TOPIC in .env");
 }
