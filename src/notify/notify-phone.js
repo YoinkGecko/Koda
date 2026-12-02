@@ -8,12 +8,12 @@ if (!topic) {
   throw new Error("Missing TOPIC in .env");
 }
 
-async function sendPhoneAlert(message, title = "Node Alert") {
+async function sendPhoneAlert(message, title = "Node Alert",priority) {
   const res = await fetch(`https://ntfy.sh/${topic}`, {
     method: "POST",
     headers: {
       Title: title,
-      Priority: "high",
+      Priority: priority ?? "high",
     },
     body: message,
   });
@@ -22,7 +22,7 @@ async function sendPhoneAlert(message, title = "Node Alert") {
   }
 }
 
-await sendPhoneAlert("Hello kush", "kartikeya auto notification");
-console.log("Alert sent");
+//await sendPhoneAlert("Hello kush", "kartikeya auto notification");
+
 
 export {sendPhoneAlert};
