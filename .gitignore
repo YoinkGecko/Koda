@@ -6,11 +6,13 @@
 /whatsapp-bot/node_modules
 /whatsapp-bot/auth_info
 
-/src/playwright-chrome-profile
+/gmail-api/playwright-chrome-profile
 
-/src/gmail/recent_mail_ids.json
-/src/gmail/credentials.json
-/src/gmail/token.json
-/src/gmail/node_modules
+/gmail-api/gmail/recent_mail_ids.json
+/gmail-api/gmail/credentials.json
+/gmail-api/gmail/token.json
+/gmail-api/gmail/node_modules
 
 /whatsapp-chrome-automation/wa-session
+
+/OS_AI
