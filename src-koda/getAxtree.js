@@ -6,7 +6,7 @@ await page.goto('https://mail.google.com/mail/u/0/#inbox');
 //await page.pause(); 
 
 await page.waitForSelector('div[role="main"]');
-const axTree = await page.locator('body').ariaSnapshot();
+const axTree = await page.locator('body').ariaSnapshot({ mode: 'ai' });
 console.log(axTree);
 
 await context.close();
