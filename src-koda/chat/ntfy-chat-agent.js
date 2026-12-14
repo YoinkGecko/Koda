@@ -16,6 +16,7 @@ import {
   replaceTextInNmimsFile,
   searchNmimsFiles,
 } from "./nmims-files.js";
+import { retryGemini503 } from "./gemini-retry.js";
 
 dotenv.config({ path: new URL("../.env", import.meta.url) });
 
@@ -121,33 +122,54 @@ function buildPrompt(records, message) {
     .join("\n\n");
 }
 
-async function askGemini(message) {
-  const history = await readHistory();
-  const response = await ai.models.generateContent({
-    model,
-    contents: buildPrompt(history, message),
+async function generateGeminiContent(request, action, relatedId) {
+  return retryGemini503(() => ai.models.generateContent(request), {
+    onRetry: async ({ attempt, delayMs }) => {
+      const delaySeconds = Math.ceil(delayMs / 1000);
+      const message =
+        `Gemini is temporarily unavailable (503); retrying ${action} ` +
+        `in ${delaySeconds}s (attempt ${attempt})`;
+      console.warn(message);
+      await logAction(message, relatedId);
+    },
   });
+}
+
+async function askGemini(message, relatedId) {
+  const history = await readHistory();
+  const response = await generateGeminiContent(
+    {
+      model,
+      contents: buildPrompt(history, message),
+    },
+    "chat response",
+    relatedId
+  );
   return response.text.trim();
 }
 
-async function classifyFileTask(message) {
-  const response = await ai.models.generateContent({
-    model,
-    contents: [
-      "Classify the user's request into one supported file action. You are only a parser; do not execute anything.",
-      "Supported actions: search (names/metadata only), read (small text file), edit (exact text replacement), trash (move one file to macOS Trash), send (upload one file as an ntfy attachment), chat, unsupported.",
-      "Every filesystem operation is limited to relative paths within Desktop/NMIMS. Never return an absolute path or a path containing .. .",
-      "For edit, return the exact oldText and newText stated by the user; never invent either.",
-      "For search or when a requested file is named but no exact path is given, put its filename/query in query.",
-      "When details are missing or ambiguous, choose chat and ask a concise clarifying question.",
-      `User request: ${JSON.stringify(message)}`,
-    ].join("\n\n"),
-    config: {
-      responseMimeType: "application/json",
-      responseSchema: FILE_TASK_SCHEMA,
-      temperature: 0,
+async function classifyFileTask(message, relatedId) {
+  const response = await generateGeminiContent(
+    {
+      model,
+      contents: [
+        "Classify the user's request into one supported file action. You are only a parser; do not execute anything.",
+        "Supported actions: search (names/metadata only), read (small text file), edit (exact text replacement), trash (move one file to macOS Trash), send (upload one file as an ntfy attachment), chat, unsupported.",
+        "Every filesystem operation is limited to relative paths within Desktop/NMIMS. Never return an absolute path or a path containing .. .",
+        "For edit, return the exact oldText and newText stated by the user; never invent either.",
+        "For search or when a requested file is named but no exact path is given, put its filename/query in query.",
+        "When details are missing or ambiguous, choose chat and ask a concise clarifying question.",
+        `User request: ${JSON.stringify(message)}`,
+      ].join("\n\n"),
+      config: {
+        responseMimeType: "application/json",
+        responseSchema: FILE_TASK_SCHEMA,
+        temperature: 0,
+      },
     },
-  });
+    "file-request classification",
+    relatedId
+  );
 
   const task = JSON.parse(response.text);
   if (!FILE_TASK_SCHEMA.properties.action.enum.includes(task.action)) {
@@ -491,17 +513,17 @@ async function handleIncoming(event) {
       answer = await getDesktopFoldersAfterApproval(incomingRecordId);
     } else if (isFileTask) {
       await logAction("Classifying a possible NMIMS file request", incomingRecordId);
-      const task = await classifyFileTask(event.message);
+      const task = await classifyFileTask(event.message, incomingRecordId);
       if (task.action === "chat") {
         await logAction("Sending chat message to Gemini", incomingRecordId);
-        answer = await askGemini(event.message);
+        answer = await askGemini(event.message, incomingRecordId);
         await logAction("Gemini response received", incomingRecordId);
       } else {
         answer = await executeNmimsTask(task, incomingRecordId);
       }
     } else {
       await logAction("Sending chat message to Gemini", incomingRecordId);
-      answer = await askGemini(event.message);
+      answer = await askGemini(event.message, incomingRecordId);
       await logAction("Gemini response received", incomingRecordId);
     }
   } catch (error) {
