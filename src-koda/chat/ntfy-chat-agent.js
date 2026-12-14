@@ -1,13 +1,21 @@
 import fs from "node:fs/promises";
 import crypto from "node:crypto";
 import dotenv from "dotenv";
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI, Type } from "@google/genai";
 import { askPermission } from "../approval/phone-approval.js";
-import { log as sendActivityLog } from "../logs/phone-logs.js";
+import { log as writeActivityLog } from "../logs/phone-logs.js";
 import {
   isDesktopFolderListingRequest,
   listDesktopFolders,
 } from "./desktop-folders.js";
+import {
+  moveNmimsFileToTrash,
+  normalizeNmimsRelativePath,
+  readNmimsFileForTransfer,
+  readNmimsTextFile,
+  replaceTextInNmimsFile,
+  searchNmimsFiles,
+} from "./nmims-files.js";
 
 dotenv.config({ path: new URL("../.env", import.meta.url) });
 
@@ -16,6 +24,20 @@ const approvalTopic = process.env.APPROVAL_TOPIC;
 const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
 const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 const historyFile = new URL("./chat-history.jsonl", import.meta.url);
+const FILE_TASK_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    action: {
+      type: Type.STRING,
+      enum: ["chat", "search", "read", "edit", "trash", "send", "unsupported"],
+    },
+    path: { type: Type.STRING },
+    query: { type: Type.STRING },
+    oldText: { type: Type.STRING },
+    newText: { type: Type.STRING },
+  },
+  required: ["action"],
+};
 
 if (!topic) {
   throw new Error("Missing CHAT_TOPIC in .env");
@@ -41,16 +63,7 @@ async function appendRecord(record) {
 }
 
 async function logAction(message, relatedId = null) {
-  const sentLog = await sendActivityLog(message);
-  await appendRecord({
-    id: sentLog.id,
-    ntfyId: sentLog.ntfyId,
-    inReplyTo: relatedId,
-    direction: "log",
-    message: sentLog.message,
-    status: "sent",
-    createdAt: new Date().toISOString(),
-  });
+  await writeActivityLog(message, relatedId);
 }
 
 async function loadSeenIds() {
@@ -72,8 +85,13 @@ async function readHistory(limit = 20) {
     return content
       .split("\n")
       .filter(Boolean)
-      .slice(-limit)
-      .map((line) => JSON.parse(line));
+      .map((line) => JSON.parse(line))
+      .filter(
+        (record) =>
+          (record.direction === "incoming" || record.direction === "outgoing") &&
+          !record.excludeFromGemini
+      )
+      .slice(-limit);
   } catch (error) {
     if (error.code === "ENOENT") return [];
     throw error;
@@ -92,8 +110,8 @@ function buildPrompt(records, message) {
 
   return [
     "You are a helpful chat assistant.",
-    "You cannot access the laptop or perform actions.",
-    "This app supports only listing names of folders immediately inside Desktop, and only after a separate explicit approval.",
+    "You do not have direct access to files or tools.",
+    "The application only supports approved file operations inside the NMIMS folder on Desktop.",
     "For any other computer task, explain that it is not supported. Never claim to have performed an action.",
     "Keep replies concise.",
     conversation ? `Conversation so far:\n${conversation}` : "",
@@ -110,6 +128,74 @@ async function askGemini(message) {
     contents: buildPrompt(history, message),
   });
   return response.text.trim();
+}
+
+async function classifyFileTask(message) {
+  const response = await ai.models.generateContent({
+    model,
+    contents: [
+      "Classify the user's request into one supported file action. You are only a parser; do not execute anything.",
+      "Supported actions: search (names/metadata only), read (small text file), edit (exact text replacement), trash (move one file to macOS Trash), send (upload one file as an ntfy attachment), chat, unsupported.",
+      "Every filesystem operation is limited to relative paths within Desktop/NMIMS. Never return an absolute path or a path containing .. .",
+      "For edit, return the exact oldText and newText stated by the user; never invent either.",
+      "For search or when a requested file is named but no exact path is given, put its filename/query in query.",
+      "When details are missing or ambiguous, choose chat and ask a concise clarifying question.",
+      `User request: ${JSON.stringify(message)}`,
+    ].join("\n\n"),
+    config: {
+      responseMimeType: "application/json",
+      responseSchema: FILE_TASK_SCHEMA,
+      temperature: 0,
+    },
+  });
+
+  const task = JSON.parse(response.text);
+  if (!FILE_TASK_SCHEMA.properties.action.enum.includes(task.action)) {
+    throw new Error("Gemini returned an unsupported file action");
+  }
+  return task;
+}
+
+function hasFileIntent(message) {
+  return /\b(?:nmims|file|files|folder|folders|document|find|search|read|open|show|send|share|give|get|download|upload|edit|replace|delete|remove|trash|move|copy|rename)\b/i.test(
+    message
+  );
+}
+
+function isNegatedFileRequest(message) {
+  return /\b(?:don't|do not|never|cancel|not)\b/i.test(message);
+}
+
+function safePromptText(value, limit = 180) {
+  return String(value || "")
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, limit);
+}
+
+async function requestApproval(title, question, relatedId) {
+  await logAction("Requesting approval for an NMIMS file action", relatedId);
+  const permission = await askPermission(
+    question,
+    title,
+    120000,
+    async (event) => {
+      await appendRecord(event);
+      if (event.direction === "approval_request") {
+        await logAction("NMIMS file-action approval prompt sent", relatedId);
+      } else if (event.direction === "approval_response") {
+        await logAction(
+          `NMIMS file-action approval ${event.status}`,
+          relatedId
+        );
+      }
+    }
+  );
+  if (!permission.decision) {
+    await logAction("NMIMS file-action approval timed out", relatedId);
+  }
+  return permission;
 }
 
 async function getDesktopFoldersAfterApproval(relatedId) {
@@ -151,6 +237,207 @@ async function getDesktopFoldersAfterApproval(relatedId) {
     : "There are no folders immediately inside Desktop.";
 }
 
+function formatSearchResults(results, truncated) {
+  if (!results.length) return "No matching files or folders were found in NMIMS.";
+
+  const lines = results.map((item) =>
+    item.type === "folder"
+      ? `- [folder] ${item.path}`
+      : `- [file, ${item.size} bytes] ${item.path}`
+  );
+  if (truncated) lines.push("- Results truncated; refine the search to see more.");
+  return `NMIMS matches:\n${lines.join("\n")}`;
+}
+
+async function approvedNmimsSearch(query, relatedId) {
+  const rawSearchTerm = String(query || "").trim();
+  if (rawSearchTerm.length > 200) {
+    throw new Error("Search terms must be 200 characters or fewer");
+  }
+  const searchTerm = safePromptText(rawSearchTerm, 200);
+  const question = searchTerm
+    ? `Search file and folder names under Desktop/NMIMS for "${searchTerm}". Only names and file sizes will be read and returned; no file contents will be opened.`
+    : "List file and folder names under Desktop/NMIMS. Only names and file sizes will be read and returned; no file contents will be opened.";
+  const permission = await requestApproval(
+    "Approve NMIMS search",
+    question,
+    relatedId
+  );
+  if (!permission.approved) {
+    return {
+      answer: permission.decision === "denied"
+        ? "Search denied. I did not inspect NMIMS."
+        : "Approval timed out. I did not inspect NMIMS.",
+    };
+  }
+
+  await logAction("Searching names and metadata inside NMIMS", relatedId);
+  const result = await searchNmimsFiles(searchTerm);
+  await logAction(
+    `NMIMS search completed (${result.results.length} matches)`,
+    relatedId
+  );
+  return { answer: formatSearchResults(result.results, result.truncated), result };
+}
+
+async function resolveRequestedFile(task, relatedId) {
+  if (task.path) {
+    return { path: normalizeNmimsRelativePath(task.path) };
+  }
+  if (!task.query) {
+    return { answer: "Please provide a filename or a path relative to NMIMS." };
+  }
+
+  const search = await approvedNmimsSearch(task.query, relatedId);
+  if (!search.result) return { answer: search.answer };
+  const files = search.result.results.filter((item) => item.type === "file");
+  if (files.length === 1) return { path: files[0].path };
+  if (!files.length) {
+    return { answer: "No matching file was found. No file was opened or changed." };
+  }
+  return {
+    answer: `Several files match. Choose one by its NMIMS-relative path:\n${files
+      .map((file) => `- ${file.path}`)
+      .join("\n")}`,
+  };
+}
+
+function attachmentFilename(relativePath) {
+  return (
+    relativePath
+      .split("/")
+      .at(-1)
+      .replace(/[^\x20-\x7e]/g, "_")
+      .replace(/[\r\n"]/g, "_")
+      .slice(0, 180) || "attachment"
+  );
+}
+
+async function sendNmimsAttachment(relativePath, relatedId) {
+  await logAction("Uploading approved NMIMS attachment to ntfy", relatedId);
+  const file = await readNmimsFileForTransfer(relativePath);
+  const id = crypto.randomUUID();
+  const response = await fetch(`https://ntfy.sh/${encodeURIComponent(topic)}`, {
+    method: "PUT",
+    headers: {
+      Title: "NMIMS file attachment",
+      Filename: attachmentFilename(file.relativePath),
+      Tags: "file-transfer",
+      "X-Message-ID": id,
+      "X-In-Reply-To": relatedId,
+    },
+    body: file.bytes,
+  });
+  if (!response.ok) {
+    throw new Error(`ntfy file upload failed with status ${response.status}`);
+  }
+
+  const sentEvent = await response.json();
+  await appendRecord({
+    id,
+    ntfyId: sentEvent.id || null,
+    inReplyTo: relatedId,
+    direction: "outgoing",
+    message: `Sent approved file attachment: ${file.relativePath}`,
+    excludeFromGemini: true,
+    status: "sent",
+    createdAt: new Date().toISOString(),
+  });
+  await logAction("Approved NMIMS attachment sent", relatedId);
+}
+
+async function executeNmimsTask(task, relatedId) {
+  if (task.action === "search") {
+    const result = await approvedNmimsSearch(task.query || "", relatedId);
+    return result.answer;
+  }
+  if (task.action === "unsupported") {
+    return "That operation is not supported. I can search/list NMIMS, read a small text file, make an exact text replacement with a backup, move one file to Trash, or send an approved non-sensitive attachment.";
+  }
+  const selected = await resolveRequestedFile(task, relatedId);
+  if (!selected.path) return selected.answer;
+  const relativePath = selected.path;
+
+  if (task.action === "read") {
+    const permission = await requestApproval(
+      "Approve NMIMS text-file read",
+      `Read NMIMS/${relativePath} and return its text in this chat. The file contents will be sent through ntfy.sh. Approve only if you have verified the file contains no sensitive information.`,
+      relatedId
+    );
+    if (!permission.approved) {
+      return "Read denied or timed out. The file was not opened.";
+    }
+
+    await logAction("Reading approved NMIMS text file", relatedId);
+    const file = await readNmimsTextFile(relativePath);
+    await logAction("Approved NMIMS text file read", relatedId);
+    return `Contents of ${file.relativePath}:\n${file.text}`;
+  }
+
+  if (task.action === "send") {
+    const permission = await requestApproval(
+      "Approve NMIMS file transfer",
+      `Send NMIMS/${relativePath} as an ntfy attachment. Its contents will be uploaded to the third-party ntfy.sh service and may be retained temporarily. Approve only if you have verified this file contains no sensitive information.`,
+      relatedId
+    );
+    if (!permission.approved) {
+      return "File transfer denied or timed out. No file was opened or sent.";
+    }
+
+    await sendNmimsAttachment(relativePath, relatedId);
+    return `Sent ${relativePath} as an attachment to this chat.`;
+  }
+
+  if (task.action === "edit") {
+    if (
+      typeof task.oldText !== "string" ||
+      !task.oldText ||
+      typeof task.newText !== "string" ||
+      task.oldText.length > 4000 ||
+      task.newText.length > 4000
+    ) {
+      return "To edit a file, specify the exact text to replace and its replacement.";
+    }
+    const oldPreview = JSON.stringify(task.oldText).slice(0, 160);
+    const newPreview = JSON.stringify(task.newText).slice(0, 160);
+    const permission = await requestApproval(
+      "Approve NMIMS text edit",
+      `In NMIMS/${relativePath}, replace exactly ${oldPreview} with ${newPreview}. A backup will be created inside NMIMS/.koda-backups. Only one exact match is allowed.`,
+      relatedId
+    );
+    if (!permission.approved) {
+      return "Edit denied or timed out. The file was not changed.";
+    }
+
+    await logAction("Editing approved NMIMS text file", relatedId);
+    const result = await replaceTextInNmimsFile(
+      relativePath,
+      task.oldText,
+      task.newText
+    );
+    await logAction("Approved NMIMS text edit completed", relatedId);
+    return `Edited ${relativePath}. Backup: ${result.backupPath}`;
+  }
+
+  if (task.action === "trash") {
+    const permission = await requestApproval(
+      "Approve NMIMS file move to Trash",
+      `Move NMIMS/${relativePath} to macOS Trash. This is a single file, not a folder; it will not be permanently deleted.`,
+      relatedId
+    );
+    if (!permission.approved) {
+      return "Move to Trash denied or timed out. The file was not moved.";
+    }
+
+    await logAction("Moving approved NMIMS file to Trash", relatedId);
+    await moveNmimsFileToTrash(relativePath);
+    await logAction("Approved NMIMS file moved to Trash", relatedId);
+    return `Moved ${relativePath} to macOS Trash.`;
+  }
+
+  return "That file operation is not supported.";
+}
+
 async function postReply(message, incomingRecordId, replyId) {
   const response = await fetch(`https://ntfy.sh/${topic}`, {
     method: "POST",
@@ -181,12 +468,17 @@ async function handleIncoming(event) {
 
   seenNtfyIds.add(event.id);
   const incomingRecordId = crypto.randomUUID();
+  const isDesktopTask = isDesktopFolderListingRequest(event.message);
+  const isFileTask =
+    hasFileIntent(event.message) && !isNegatedFileRequest(event.message);
+  const excludeFromGemini = isDesktopTask || isFileTask;
   const incoming = {
     id: incomingRecordId,
     ntfyId: event.id,
     direction: "incoming",
     message: event.message,
     title: event.title || null,
+    excludeFromGemini,
     createdAt: new Date().toISOString(),
   };
   await appendRecord(incoming);
@@ -195,8 +487,18 @@ async function handleIncoming(event) {
   let answer;
   let status = "sent";
   try {
-    if (isDesktopFolderListingRequest(event.message)) {
+    if (isDesktopTask) {
       answer = await getDesktopFoldersAfterApproval(incomingRecordId);
+    } else if (isFileTask) {
+      await logAction("Classifying a possible NMIMS file request", incomingRecordId);
+      const task = await classifyFileTask(event.message);
+      if (task.action === "chat") {
+        await logAction("Sending chat message to Gemini", incomingRecordId);
+        answer = await askGemini(event.message);
+        await logAction("Gemini response received", incomingRecordId);
+      } else {
+        answer = await executeNmimsTask(task, incomingRecordId);
+      }
     } else {
       await logAction("Sending chat message to Gemini", incomingRecordId);
       answer = await askGemini(event.message);
@@ -223,6 +525,7 @@ async function handleIncoming(event) {
       inReplyTo: incomingRecordId,
       direction: "outgoing",
       message: answer,
+      excludeFromGemini,
       status: "send_error",
       error: error.message,
       createdAt: new Date().toISOString(),
@@ -238,6 +541,7 @@ async function handleIncoming(event) {
     inReplyTo: incomingRecordId,
     direction: "outgoing",
     message: answer,
+    excludeFromGemini,
     status,
     createdAt: new Date().toISOString(),
   });
