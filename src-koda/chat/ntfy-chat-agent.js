@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import dotenv from "dotenv";
 import { GoogleGenAI } from "@google/genai";
 import { askPermission } from "../approval/phone-approval.js";
+import { log as sendActivityLog } from "../logs/phone-logs.js";
 import {
   isDesktopFolderListingRequest,
   listDesktopFolders,
@@ -37,6 +38,19 @@ const seenNtfyIds = new Set();
 
 async function appendRecord(record) {
   await fs.appendFile(historyFile, `${JSON.stringify(record)}\n`, "utf8");
+}
+
+async function logAction(message, relatedId = null) {
+  const sentLog = await sendActivityLog(message);
+  await appendRecord({
+    id: sentLog.id,
+    ntfyId: sentLog.ntfyId,
+    inReplyTo: relatedId,
+    direction: "log",
+    message: sentLog.message,
+    status: "sent",
+    createdAt: new Date().toISOString(),
+  });
 }
 
 async function loadSeenIds() {
@@ -98,21 +112,40 @@ async function askGemini(message) {
   return response.text.trim();
 }
 
-async function getDesktopFoldersAfterApproval() {
+async function getDesktopFoldersAfterApproval(relatedId) {
+  await logAction("Requesting approval to list Desktop folder names", relatedId);
   const permission = await askPermission(
     "Allow the agent to list folder names immediately inside Desktop? No file contents will be read.",
     "Approve Desktop folder listing",
     120000,
-    appendRecord
+    async (event) => {
+      await appendRecord(event);
+      if (event.direction === "approval_request") {
+        await logAction("Desktop listing approval prompt sent", relatedId);
+      } else if (event.direction === "approval_response") {
+        await logAction(
+          `Desktop listing approval ${event.status}`,
+          relatedId
+        );
+      }
+    }
   );
 
   if (!permission.approved) {
+    if (!permission.decision) {
+      await logAction("Desktop listing approval timed out", relatedId);
+    }
     return permission.decision === "denied"
       ? "Request denied. I did not access Desktop."
       : "Approval timed out. I did not access Desktop.";
   }
 
+  await logAction("Listing immediate Desktop folder names", relatedId);
   const folders = await listDesktopFolders();
+  await logAction(
+    `Desktop folder listing completed (${folders.length} folders)`,
+    relatedId
+  );
   return folders.length
     ? `Folders immediately inside Desktop:\n${folders.map((folder) => `- ${folder}`).join("\n")}`
     : "There are no folders immediately inside Desktop.";
@@ -157,21 +190,31 @@ async function handleIncoming(event) {
     createdAt: new Date().toISOString(),
   };
   await appendRecord(incoming);
+  await logAction("Received chat request", incomingRecordId);
 
   let answer;
   let status = "sent";
   try {
-    answer = isDesktopFolderListingRequest(event.message)
-      ? await getDesktopFoldersAfterApproval()
-      : await askGemini(event.message);
+    if (isDesktopFolderListingRequest(event.message)) {
+      answer = await getDesktopFoldersAfterApproval(incomingRecordId);
+    } else {
+      await logAction("Sending chat message to Gemini", incomingRecordId);
+      answer = await askGemini(event.message);
+      await logAction("Gemini response received", incomingRecordId);
+    }
   } catch (error) {
     status = "error";
     answer = `Could not complete the request: ${error.message}`;
     console.error("Could not complete incoming chat message:", error.message);
+    await logAction("Chat request processing failed", incomingRecordId);
   }
 
   const replyId = crypto.randomUUID();
   let ntfyResult;
+  await logAction(
+    status === "sent" ? "Sending chat response" : "Sending error response",
+    incomingRecordId
+  );
   try {
     ntfyResult = await postReply(answer, incomingRecordId, replyId);
   } catch (error) {
@@ -185,6 +228,7 @@ async function handleIncoming(event) {
       createdAt: new Date().toISOString(),
     });
     console.error("Could not send chat response:", error.message);
+    await logAction("Chat response failed to send", incomingRecordId);
     return;
   }
 
@@ -197,10 +241,12 @@ async function handleIncoming(event) {
     status,
     createdAt: new Date().toISOString(),
   });
+  await logAction("Chat response sent", incomingRecordId);
 }
 
 async function listen() {
   await loadSeenIds();
+  await logAction("Chat listener started");
   console.log("Listening for chat messages");
   const startTime = Math.floor(Date.now() / 1000);
   let retryCount = 0;
