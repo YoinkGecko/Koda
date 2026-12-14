@@ -6,7 +6,7 @@ if (!topic) {
   throw new Error("Missing TOPIC in .env");
 }
 
-async function chat(title,message) {
+async function chat(title, message) {
   const res = await fetch(`https://ntfy.sh/${topic}`, {
     method: "POST",
     headers: {
@@ -18,8 +18,8 @@ async function chat(title,message) {
   if (!res.ok) {
     throw new Error(`ntfy failed with status ${res.status}`);
   }
-}
 
-//await chat("chat1",'title');
+  return await res.json().catch(() => null);
+}
 
 export { chat };
