@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import crypto from "node:crypto";
 import dotenv from "dotenv";
 import { GoogleGenAI, Type } from "@google/genai";
-import { askPermission } from "../approval/phone-approval.js";
+import { askPermission } from "../approval/phone-approval-nin.js";
 import { log as writeActivityLog } from "../logs/phone-logs.js";
 import {
   isDesktopFolderListingRequest,

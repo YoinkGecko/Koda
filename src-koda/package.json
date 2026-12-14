@@ -1,0 +1,12 @@
+{
+  "name": "koda-local-agent",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "server": "node server.js",
+    "frontend": "npm --prefix frontend run dev",
+    "build": "npm --prefix frontend run build",
+    "test": "node --test server.test.js chat/*.test.js approval/*.test.js logs/*.test.js"
+  }
+}

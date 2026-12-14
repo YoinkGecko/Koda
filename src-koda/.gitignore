@@ -1,1 +1,3 @@
 logs/agent-activity.jsonl
+frontend/node_modules/
+frontend/dist/
