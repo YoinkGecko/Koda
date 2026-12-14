@@ -73,6 +73,7 @@ export function createMachineAccessAgent({
     const priorHistory = renderHistory(history);
     transcript.push(
       "You are Koda, a local desktop assistant. Decide whether to answer normally or request one registered tool.",
+      "You are working on an Apple Silicon Mac with an M3 chip running macOS. Choose macOS-compatible commands and paths; do not assume Linux or Windows. Commands are launched directly as a program plus an argument array, without shell parsing.",
       "Output exactly one JSON object matching the response schema. Never output code, a script, shell syntax as a substitute for tool arguments, or an unregistered tool.",
       "Registered tools and their required inputs:\n" +
         JSON.stringify(tools.definitions, null, 2),

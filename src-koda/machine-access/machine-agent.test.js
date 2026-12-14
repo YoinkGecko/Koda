@@ -30,6 +30,7 @@ test("uses registered JSON tools and passes tool results into the next planning 
   const answer = await agent.run({ message: "Find the report" });
 
   assert.equal(answer, "I found report.pdf");
+  assert.match(prompts[0].contents, /Apple Silicon Mac with an M3 chip running macOS/);
   assert.deepEqual(calls, [
     { name: "list_files", args: { path: "", recursive: true } },
   ]);
