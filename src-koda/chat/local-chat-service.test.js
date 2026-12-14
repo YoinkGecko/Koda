@@ -29,7 +29,13 @@ test("stores local user and Gemini messages with linked unique IDs", async (t) =
   const service = createLocalChatService({
     ai: {
       models: {
-        generateContent: async () => ({ text: "Hello from Gemini" }),
+        generateContent: async () => ({
+          text: JSON.stringify({
+            kind: "final",
+            message: "Hello from Gemini",
+            tool: "",
+          }),
+        }),
       },
     },
     historyPath: path.join(directory, "history.jsonl"),
@@ -46,17 +52,38 @@ test("stores local user and Gemini messages with linked unique IDs", async (t) =
   assert.equal(records.some((record) => record.ntfyId), false);
 });
 
-test("file search waits for local approval before scanning", async (t) => {
+test("recursive file listing runs without approval and feeds results back to Gemini", async (t) => {
   const directory = await createTempDirectory(t);
   const nmimsRoot = path.join(directory, "NMIMS");
-  await fs.mkdir(nmimsRoot);
-  await fs.writeFile(path.join(nmimsRoot, "course.pdf"), "demo");
+  const nested = path.join(nmimsRoot, "Downloads", "subfolder");
+  await fs.mkdir(nested, { recursive: true });
+  await fs.writeFile(path.join(nested, "course.pdf"), "demo");
+  const prompts = [];
+  let call = 0;
   const service = createLocalChatService({
     ai: {
       models: {
-        generateContent: async () => ({
-          text: JSON.stringify({ action: "search", query: "course" }),
-        }),
+        generateContent: async (request) => {
+          prompts.push(request);
+          call++;
+          return {
+            text: JSON.stringify(
+              call === 1
+                ? {
+                    kind: "tool",
+                    message: "",
+                    tool: "list_files",
+                    path: "",
+                    recursive: true,
+                  }
+                : {
+                    kind: "final",
+                    message: "Found Downloads/subfolder/course.pdf",
+                    tool: "",
+                  }
+            ),
+          };
+        },
       },
     },
     historyPath: path.join(directory, "history.jsonl"),
@@ -66,40 +93,40 @@ test("file search waits for local approval before scanning", async (t) => {
   });
 
   const { id } = await service.submitMessage("Search my file course");
-  for (let attempt = 0; attempt < 100 && !service.getPendingApprovals().length; attempt++) {
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  const [approval] = service.getPendingApprovals();
-  assert.ok(approval);
-  assert.equal(
-    (await service.getHistory()).some(
-      (record) => record.message === "NMIMS matches:\n- [file, 4 bytes] course.pdf"
-    ),
-    false
-  );
-
-  await service.decideApproval(approval.id, "denied");
   const outgoing = await waitForOutgoing(service, id);
-  assert.match(outgoing.message, /Search denied/);
+  assert.match(outgoing.message, /course\.pdf/);
+  assert.equal(service.getPendingApprovals().length, 0);
+  assert.equal(call, 2);
+  assert.match(prompts[1].contents, /Downloads\/subfolder\/course\.pdf/);
   assert.equal(
     (await service.getLogs()).some((record) =>
-      record.message.startsWith("NMIMS search completed")
+      record.message === "Machine-access tool completed: list_files"
     ),
-    false
+    true
   );
 });
 
-test("file downloads require separate approval and are invalidated if the file changes", async (t) => {
+test("file downloads require approval and are invalidated if the file changes", async (t) => {
   const directory = await createTempDirectory(t);
   const nmimsRoot = path.join(directory, "NMIMS");
   await fs.mkdir(nmimsRoot);
   const imagePath = path.join(nmimsRoot, "image.jpg");
   await fs.writeFile(imagePath, "original");
+  let call = 0;
   const service = createLocalChatService({
     ai: {
       models: {
         generateContent: async () => ({
-          text: JSON.stringify({ action: "send", path: "NMIMS/image.jpg" }),
+          text: JSON.stringify(
+            ++call === 1
+              ? {
+                  kind: "tool",
+                  message: "",
+                  tool: "download_file",
+                  path: "image.jpg",
+                }
+              : { kind: "final", message: "The image is ready.", tool: "" }
+          ),
         }),
       },
     },
@@ -119,10 +146,8 @@ test("file downloads require separate approval and are invalidated if the file c
     throw new Error("Approval was not requested in time");
   };
 
-  const searchApproval = await waitForApproval();
-  await service.decideApproval(searchApproval.id, "approved");
   const transferApproval = await waitForApproval();
-  assert.match(transferApproval.message, /make NMIMS\/image\.jpg downloadable/);
+  assert.match(transferApproval.message, /download Desktop\/image\.jpg/);
   await service.decideApproval(transferApproval.id, "approved");
 
   const outgoing = await waitForOutgoing(service, id);
@@ -135,4 +160,52 @@ test("file downloads require separate approval and are invalidated if the file c
     service.downloadAttachment(outgoing.attachment.id),
     /file changed after approval/
   );
+});
+
+test("a move is not performed until the matching local approval is granted", async (t) => {
+  const directory = await createTempDirectory(t);
+  const desktop = path.join(directory, "Desktop");
+  await fs.mkdir(desktop);
+  await fs.writeFile(path.join(desktop, "draft.txt"), "content");
+  let call = 0;
+  const service = createLocalChatService({
+    ai: {
+      models: {
+        generateContent: async () => ({
+          text: JSON.stringify(
+            ++call === 1
+              ? {
+                  kind: "tool",
+                  message: "",
+                  tool: "move_path",
+                  from: "draft.txt",
+                  to: "Archive/draft.txt",
+                }
+              : { kind: "final", message: "Moved the draft.", tool: "" }
+          ),
+        }),
+      },
+    },
+    historyPath: path.join(directory, "history.jsonl"),
+    activityPath: path.join(directory, "activity.jsonl"),
+    approvalTimeoutMs: 1000,
+    desktopRoot: desktop,
+  });
+
+  const { id } = await service.submitMessage("Move draft.txt into Archive");
+  for (let attempt = 0; attempt < 100 && !service.getPendingApprovals().length; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  const [approval] = service.getPendingApprovals();
+  assert.ok(approval);
+  await assert.rejects(fs.stat(path.join(desktop, "Archive", "draft.txt")), {
+    code: "ENOENT",
+  });
+
+  await fs.mkdir(path.join(desktop, "Archive"));
+  await service.decideApproval(approval.id, "approved");
+  const outgoing = await waitForOutgoing(service, id);
+
+  assert.equal(outgoing.message, "Moved the draft.");
+  assert.equal(await fs.readFile(path.join(desktop, "Archive", "draft.txt"), "utf8"), "content");
 });
