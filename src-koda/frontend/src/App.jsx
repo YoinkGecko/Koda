@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 const PANELS = ["Chat", "Approvals", "Activity"];
 
@@ -67,6 +74,7 @@ function PageHeading({ title, theme, onToggleTheme }) {
 
 function ChatPanel({ records, onSend, sending, error, theme, onToggleTheme }) {
   const [message, setMessage] = useState("");
+  const conversationRef = useRef(null);
   const conversation = useMemo(
     () =>
       records.filter(
@@ -75,6 +83,10 @@ function ChatPanel({ records, onSend, sending, error, theme, onToggleTheme }) {
       ),
     [records]
   );
+  useLayoutEffect(() => {
+    const element = conversationRef.current;
+    if (element) element.scrollTop = element.scrollHeight;
+  }, [conversation.length]);
   const repliedTo = new Set(
     conversation
       .filter((record) => record.direction === "outgoing" && record.inReplyTo)
@@ -92,7 +104,7 @@ function ChatPanel({ records, onSend, sending, error, theme, onToggleTheme }) {
     <section className="chat-panel">
       <PageHeading title="Chat" theme={theme} onToggleTheme={onToggleTheme} />
 
-      <div className="conversation" aria-live="polite">
+      <div className="conversation" aria-live="polite" ref={conversationRef}>
         {conversation.length === 0 && (
           <div className="empty-state">
             <h2>How can I help?</h2>
