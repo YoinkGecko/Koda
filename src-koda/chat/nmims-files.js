@@ -101,6 +101,26 @@ export function normalizeNmimsRelativePath(relativePath) {
   return parts.join("/");
 }
 
+export function parseNmimsFilePathInput(value) {
+  if (typeof value !== "string" || !value.trim()) return {};
+
+  const rawPath = value.trim();
+  const basename = rawPath.split(/[\\/]/).filter(Boolean).at(-1) || "";
+  const nmimsRelativePath = rawPath
+    .replace(/^\/?(?:Desktop[\\/]+)?NMIMS[\\/]+/i, "")
+    .replace(/\\/g, "/");
+
+  if (!nmimsRelativePath.includes("/") || path.isAbsolute(nmimsRelativePath)) {
+    return { query: basename };
+  }
+
+  try {
+    return { path: normalizeNmimsRelativePath(nmimsRelativePath) };
+  } catch {
+    return { query: basename };
+  }
+}
+
 export async function resolveNmimsFile(relativePath, rootOverride) {
   const normalizedPath = normalizeNmimsRelativePath(relativePath);
   const parts = normalizedPath.split("/");

@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import {
   moveNmimsFileToTrash,
+  parseNmimsFilePathInput,
   readNmimsFileForTransfer,
   replaceTextInNmimsFile,
   resolveNmimsFile,
@@ -50,6 +51,42 @@ test("search finds nested files across separators and a minor spelling error", a
       size: 12,
     },
   ]);
+});
+
+test("a root-only NMIMS path is searched by basename through nested folders", async (t) => {
+  const root = await createRoot(t);
+  const relativePath = "kartikeya doc/4th Year/sem7/IMG_0731.jpg";
+  const absolutePath = path.join(root, relativePath);
+  await fs.mkdir(path.dirname(absolutePath), { recursive: true });
+  await fs.writeFile(absolutePath, "image");
+
+  const pathInput = parseNmimsFilePathInput("/NMIMS/IMG_0731");
+  assert.deepEqual(pathInput, { query: "IMG_0731" });
+
+  const result = await searchNmimsFiles(pathInput.query, root);
+  assert.deepEqual(result.results, [
+    { path: relativePath, type: "file", size: 5 },
+  ]);
+});
+
+test("a full NMIMS-relative path is preserved while external paths become search hints", () => {
+  assert.deepEqual(
+    parseNmimsFilePathInput("NMIMS/kartikeya doc/4th Year/sem7/IMG_0731.jpg"),
+    { path: "kartikeya doc/4th Year/sem7/IMG_0731.jpg" }
+  );
+  assert.deepEqual(
+    parseNmimsFilePathInput(
+      "Desktop/NMIMS/kartikeya doc/4th Year/sem7/IMG_0731.jpg"
+    ),
+    { path: "kartikeya doc/4th Year/sem7/IMG_0731.jpg" }
+  );
+  assert.deepEqual(parseNmimsFilePathInput("/Desktop/NMIMS/IMG_0731"), {
+    query: "IMG_0731",
+  });
+  assert.deepEqual(
+    parseNmimsFilePathInput("/Users/person/Desktop/NMIMS/IMG_0731.jpg"),
+    { query: "IMG_0731.jpg" }
+  );
 });
 
 test("edit performs one exact replacement and keeps a private backup", async (t) => {

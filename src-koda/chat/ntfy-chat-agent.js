@@ -10,7 +10,7 @@ import {
 } from "./desktop-folders.js";
 import {
   moveNmimsFileToTrash,
-  normalizeNmimsRelativePath,
+  parseNmimsFilePathInput,
   readNmimsFileForTransfer,
   readNmimsTextFile,
   replaceTextInNmimsFile,
@@ -303,14 +303,15 @@ async function approvedNmimsSearch(query, relatedId) {
 }
 
 async function resolveRequestedFile(task, relatedId) {
-  if (task.path) {
-    return { path: normalizeNmimsRelativePath(task.path) };
-  }
-  if (!task.query) {
+  const pathInput = task.path ? parseNmimsFilePathInput(task.path) : {};
+  if (pathInput.path) return { path: pathInput.path };
+
+  const searchQuery = task.query || pathInput.query;
+  if (!searchQuery) {
     return { answer: "Please provide a filename or a path relative to NMIMS." };
   }
 
-  const search = await approvedNmimsSearch(task.query, relatedId);
+  const search = await approvedNmimsSearch(searchQuery, relatedId);
   if (!search.result) return { answer: search.answer };
   const files = search.result.results.filter((item) => item.type === "file");
   if (files.length === 1) return { path: files[0].path };
