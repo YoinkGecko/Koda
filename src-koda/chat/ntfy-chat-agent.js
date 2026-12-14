@@ -2,10 +2,16 @@ import fs from "node:fs/promises";
 import crypto from "node:crypto";
 import dotenv from "dotenv";
 import { GoogleGenAI } from "@google/genai";
+import { askPermission } from "../approval/phone-approval.js";
+import {
+  isDesktopFolderListingRequest,
+  listDesktopFolders,
+} from "./desktop-folders.js";
 
 dotenv.config({ path: new URL("../.env", import.meta.url) });
 
 const topic = process.env.CHAT_TOPIC;
+const approvalTopic = process.env.APPROVAL_TOPIC;
 const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
 const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 const historyFile = new URL("./chat-history.jsonl", import.meta.url);
@@ -15,6 +21,15 @@ if (!topic) {
 }
 if (!apiKey) {
   throw new Error("Missing GEMINI_API_KEY or GOOGLE_API_KEY");
+}
+if (!approvalTopic) {
+  throw new Error("Missing APPROVAL_TOPIC in .env");
+}
+if (!/^[A-Za-z0-9_-]{43,64}$/.test(topic)) {
+  throw new Error("CHAT_TOPIC must be 43-64 URL-safe characters");
+}
+if (topic === approvalTopic) {
+  throw new Error("CHAT_TOPIC and APPROVAL_TOPIC must be different");
 }
 
 const ai = new GoogleGenAI({ apiKey });
@@ -62,8 +77,10 @@ function buildPrompt(records, message) {
     .join("\n");
 
   return [
-    "You are a helpful laptop agent assistant.",
-    "For now, only chat with the user. Do not claim that you performed laptop actions.",
+    "You are a helpful chat assistant.",
+    "You cannot access the laptop or perform actions.",
+    "This app supports only listing names of folders immediately inside Desktop, and only after a separate explicit approval.",
+    "For any other computer task, explain that it is not supported. Never claim to have performed an action.",
     "Keep replies concise.",
     conversation ? `Conversation so far:\n${conversation}` : "",
     `User: ${message}`,
@@ -81,8 +98,27 @@ async function askGemini(message) {
   return response.text.trim();
 }
 
-async function postReply(message, incomingRecordId) {
-  const replyId = crypto.randomUUID();
+async function getDesktopFoldersAfterApproval() {
+  const permission = await askPermission(
+    "Allow the agent to list folder names immediately inside Desktop? No file contents will be read.",
+    "Approve Desktop folder listing",
+    120000,
+    appendRecord
+  );
+
+  if (!permission.approved) {
+    return permission.decision === "denied"
+      ? "Request denied. I did not access Desktop."
+      : "Approval timed out. I did not access Desktop.";
+  }
+
+  const folders = await listDesktopFolders();
+  return folders.length
+    ? `Folders immediately inside Desktop:\n${folders.map((folder) => `- ${folder}`).join("\n")}`
+    : "There are no folders immediately inside Desktop.";
+}
+
+async function postReply(message, incomingRecordId, replyId) {
   const response = await fetch(`https://ntfy.sh/${topic}`, {
     method: "POST",
     headers: {
@@ -99,7 +135,7 @@ async function postReply(message, incomingRecordId) {
     throw new Error(`ntfy reply failed with status ${response.status}`);
   }
 
-  return { replyId, ntfyResult: await response.json().catch(() => null) };
+  return await response.json();
 }
 
 async function handleIncoming(event) {
@@ -116,46 +152,56 @@ async function handleIncoming(event) {
     id: incomingRecordId,
     ntfyId: event.id,
     direction: "incoming",
-    topic,
     message: event.message,
     title: event.title || null,
     createdAt: new Date().toISOString(),
   };
   await appendRecord(incoming);
 
+  let answer;
+  let status = "sent";
   try {
-    const answer = await askGemini(event.message);
-    const sent = await postReply(answer, incomingRecordId);
-    await appendRecord({
-      id: sent.replyId,
-      ntfyId: sent.ntfyResult?.id || null,
-      inReplyTo: incomingRecordId,
-      direction: "outgoing",
-      topic,
-      message: answer,
-      status: "sent",
-      createdAt: new Date().toISOString(),
-    });
+    answer = isDesktopFolderListingRequest(event.message)
+      ? await getDesktopFoldersAfterApproval()
+      : await askGemini(event.message);
   } catch (error) {
-    const errorMessage = `Gemini could not respond: ${error.message}`;
+    status = "error";
+    answer = `Could not complete the request: ${error.message}`;
+    console.error("Could not complete incoming chat message:", error.message);
+  }
+
+  const replyId = crypto.randomUUID();
+  let ntfyResult;
+  try {
+    ntfyResult = await postReply(answer, incomingRecordId, replyId);
+  } catch (error) {
     await appendRecord({
-      id: crypto.randomUUID(),
-      ntfyId: event.id,
+      id: replyId,
       inReplyTo: incomingRecordId,
       direction: "outgoing",
-      topic,
-      message: errorMessage,
-      status: "error",
+      message: answer,
+      status: "send_error",
+      error: error.message,
       createdAt: new Date().toISOString(),
     });
-
-    await postReply(errorMessage, incomingRecordId).catch(() => {});
+    console.error("Could not send chat response:", error.message);
+    return;
   }
+
+  await appendRecord({
+    id: replyId,
+    ntfyId: ntfyResult?.id || null,
+    inReplyTo: incomingRecordId,
+    direction: "outgoing",
+    message: answer,
+    status,
+    createdAt: new Date().toISOString(),
+  });
 }
 
 async function listen() {
   await loadSeenIds();
-  console.log(`Listening for chat messages on ntfy topic "${topic}"`);
+  console.log("Listening for chat messages");
   const startTime = Math.floor(Date.now() / 1000);
   let retryCount = 0;
 
