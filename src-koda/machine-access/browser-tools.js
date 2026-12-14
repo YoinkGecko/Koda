@@ -35,7 +35,7 @@ export const BROWSER_TOOL_DEFINITIONS = [
     name: "browser_read_recent_mail",
     description:
       "Read the most recent Gmail message headers and snippets from the saved Chrome profile. Requires approval. Email data is returned only to the local chat and is not sent to Gemini.",
-    parameters: { count: "number of recent messages to read, 1 to 10" },
+    parameters: { count: "number of recent messages to read, 1 to 20" },
   },
   {
     name: "browser_create_draft",
@@ -180,8 +180,8 @@ export function createBrowserTools({
       }
       case "browser_read_recent_mail": {
         const count = rawArgs.count ?? 5;
-        if (!Number.isInteger(count) || count < 1 || count > 10) {
-          throw new Error("Read between 1 and 10 recent Gmail messages");
+        if (!Number.isInteger(count) || count < 1 || count > 20) {
+          throw new Error("Read between 1 and 20 recent Gmail messages");
         }
         const permission = await requestApproval(
           "Approve local Gmail read",
@@ -237,5 +237,6 @@ export function createBrowserTools({
   return {
     definitions: BROWSER_TOOL_DEFINITIONS,
     execute,
+    close: () => browserSession.close?.(),
   };
 }

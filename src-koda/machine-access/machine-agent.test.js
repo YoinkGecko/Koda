@@ -137,6 +137,60 @@ test("returns private browser results without sending them to Gemini", async () 
   assert.equal(generationCalls, 1);
 });
 
+test("closes the saved browser session when the agent task finishes", async () => {
+  let closed = 0;
+  const agent = createMachineAccessAgent({
+    tools: {
+      definitions: [],
+      execute: async () => assert.fail("no tool should be executed"),
+      close: async () => {
+        closed++;
+      },
+    },
+    model: "test-model",
+    generateContent: async () => ({
+      text: JSON.stringify({
+        kind: "final",
+        message: "Done.",
+        tool: "none",
+      }),
+    }),
+  });
+
+  assert.equal(await agent.run({ message: "Hello" }), "Done.");
+  assert.equal(closed, 1);
+});
+
+test("preserves labeled draft fields when Gemini omits them from the tool arguments", async () => {
+  let captured;
+  const responses = [
+    { kind: "tool", message: "", tool: "browser_create_draft" },
+    { kind: "final", message: "Draft saved.", tool: "none" },
+  ];
+  const agent = createMachineAccessAgent({
+    tools: {
+      definitions: [{ name: "browser_create_draft" }],
+      execute: async (_name, args) => {
+        captured = args;
+        return { ok: true, result: { draftSaved: true, sent: false } };
+      },
+    },
+    model: "test-model",
+    generateContent: async () => ({ text: JSON.stringify(responses.shift()) }),
+  });
+
+  await agent.run({
+    message:
+      'write a draft to "kashAnjul@gmail.com"\nsubject: test1\nbody: this is the test body',
+  });
+
+  assert.deepEqual(captured, {
+    to: "kashAnjul@gmail.com",
+    subject: "test1",
+    body: "this is the test body",
+  });
+});
+
 test("stops after denied approvals and does not ask Gemini for another action", async () => {
   let calls = 0;
   const agent = createMachineAccessAgent({

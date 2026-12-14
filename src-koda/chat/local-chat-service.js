@@ -122,6 +122,7 @@ export function createLocalChatService({
       const tools = name.startsWith("browser_") ? browserTools : desktopTools;
       return tools.execute(name, args, relatedId);
     },
+    close: browserTools.close,
   };
   const machineAgent = createMachineAccessAgent({
     tools: machineTools,

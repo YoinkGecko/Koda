@@ -29,3 +29,15 @@ export async function getSharedBrowserPage() {
   const pages = context.pages();
   return pages[0] || context.newPage();
 }
+
+export async function closeSharedBrowserContext() {
+  const pendingContext = contextPromise;
+  if (!pendingContext) return;
+
+  try {
+    const context = await pendingContext;
+    await context.close();
+  } finally {
+    if (contextPromise === pendingContext) contextPromise = undefined;
+  }
+}

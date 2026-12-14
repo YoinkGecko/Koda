@@ -1,4 +1,7 @@
-import { getSharedBrowserPage } from "../sharedContext.js";
+import {
+  closeSharedBrowserContext,
+  getSharedBrowserPage,
+} from "../sharedContext.js";
 
 const AX_ID_ATTRIBUTE = "data-koda-browser-ax-id";
 const INTERACTIVE_ROLES = new Set([
@@ -189,8 +192,22 @@ export async function navigateBrowser(url) {
 
 export async function readRecentMail(count) {
   const page = await getGmailPage({ openInbox: true });
-  const messages = await page.locator("tr.zA").evaluateAll((rows, limit) =>
-    rows.slice(0, limit).map((row) => {
+  const rows = page.locator("tr.zA");
+  try {
+    await rows.first().waitFor({ state: "visible", timeout: 30000 });
+  } catch (error) {
+    if (error.name !== "TimeoutError") throw error;
+    if (/accounts\.google\.com|\/signin/i.test(page.url())) {
+      throw new Error("The saved Chrome profile is not signed in to Gmail");
+    }
+    throw new Error(
+      "Gmail did not show any inbox messages after waiting 30 seconds; verify the saved profile is signed in and retry"
+    );
+  }
+  await page.waitForTimeout(1750);
+
+  const messages = await rows.evaluateAll((items, limit) =>
+    items.slice(0, limit).map((row) => {
       const text = (selector) =>
         row.querySelector(selector)?.textContent?.replace(/\s+/g, " ").trim() || "";
       const sender =
@@ -246,6 +263,11 @@ export async function createGmailDraft({ to, subject, body }) {
   return { draftSaved: true, sent: false };
 }
 
+export async function closeBrowserSession() {
+  clearSnapshot();
+  await closeSharedBrowserContext();
+}
+
 export const browserSession = {
   getAccessibilityTree,
   describeAccessibilityElement,
@@ -254,4 +276,5 @@ export const browserSession = {
   navigateBrowser,
   readRecentMail,
   createGmailDraft,
+  close: closeBrowserSession,
 };

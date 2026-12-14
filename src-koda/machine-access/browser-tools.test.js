@@ -96,9 +96,25 @@ test("snapshots controls without approval and blocks dangerous clicks", async ()
 });
 
 test("keeps approved recent Gmail content as a private local result", async () => {
-  const tools = createTools();
-  const result = await tools.tools.execute("browser_read_recent_mail", { count: 1 });
+  let requestedCount;
+  const tools = createTools({
+    browserSession: {
+      readRecentMail: async (count) => {
+        requestedCount = count;
+        return [
+          {
+            sender: "Sender",
+            subject: "Private subject",
+            snippet: "Private snippet",
+            date: "Today",
+          },
+        ];
+      },
+    },
+  });
+  const result = await tools.tools.execute("browser_read_recent_mail", { count: 20 });
 
+  assert.equal(requestedCount, 20);
   assert.equal(result.privateOutput, true);
   assert.match(result.message, /Private subject/);
   assert.match(tools.approvals[0].message, /will not be sent to Gemini/);

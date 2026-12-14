@@ -66,6 +66,26 @@ function renderHistory(records) {
     .join("\n");
 }
 
+function labeledField(message, field) {
+  const lines = message.split(/\r?\n/);
+  const label = new RegExp(`^\\s*${field}\\s*:\\s*(.*)$`, "i");
+  const index = lines.findIndex((line) => label.test(line));
+  if (index < 0) return undefined;
+  const firstLine = lines[index].match(label)?.[1] || "";
+  if (field !== "body") return firstLine.trim();
+  const remaining = lines.slice(index + 1);
+  const nextField = remaining.findIndex((line) => /^\s*(?:to|subject|body)\s*:/i.test(line));
+  return [firstLine, ...remaining.slice(0, nextField < 0 ? undefined : nextField)]
+    .join("\n")
+    .trim();
+}
+
+function labeledRecipient(message) {
+  return message.match(
+    /(?:^|\bto\s+|\brecipient\s*:\s*)["']?([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})/im
+  )?.[1];
+}
+
 export function createMachineAccessAgent({
   tools,
   generateContent,
@@ -82,7 +102,15 @@ export function createMachineAccessAgent({
   const allowedTools = new Set(toolNames);
   const schema = buildPlannerSchema(toolNames);
 
-  async function run({ message, history = [], relatedId = null } = {}) {
+  async function run(options = {}) {
+    try {
+      return await runTask(options);
+    } finally {
+      await tools.close?.();
+    }
+  }
+
+  async function runTask({ message, history = [], relatedId = null } = {}) {
     if (typeof message !== "string" || !message.trim()) {
       throw new Error("A user message is required");
     }
@@ -106,6 +134,7 @@ export function createMachineAccessAgent({
       "- browser_read_recent_mail shows approved Gmail results only in the local chat and does not send them to Gemini. browser_create_draft requires approval and never sends email.",
       "- Browser controls and navigation require approval. Do not try to send, delete, archive, pay, or submit anything through the browser.",
       "- Before browser_click or browser_type, request browser_accessibility_snapshot and use only an element ID from its latest result. Never invent an ID. Do not invent email recipients or message facts.",
+      "- For browser_create_draft, include to, subject, and body as strings. Copy explicitly labeled subject/body fields from the user exactly; ask if required draft details are missing.",
       "- If a filesystem tool reports that a path does not exist, do not stop or repeat the guessed path. Use list_files on the nearest existing folder (or Desktop) to discover actual names, then continue with the exact returned path. If a destructive target is ambiguous, ask the user to choose before requesting approval.",
       "- Use tool results to plan the next step. Do not claim a change happened until its tool result confirms success.",
       "- Ask a clarifying question instead of guessing when a destination or destructive action is ambiguous.",
@@ -154,6 +183,14 @@ export function createMachineAccessAgent({
           ([key]) => !["kind", "message", "tool"].includes(key)
         )
       );
+      if (decision.tool === "browser_create_draft") {
+        const recipient = labeledRecipient(message);
+        const subject = labeledField(message, "subject");
+        const body = labeledField(message, "body");
+        if (recipient) args.to = recipient;
+        if (subject !== undefined) args.subject = subject;
+        if (body !== undefined) args.body = body;
+      }
       let result;
       try {
         result = await tools.execute(decision.tool, args, relatedId);
