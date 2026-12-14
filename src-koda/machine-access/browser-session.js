@@ -4,6 +4,7 @@ import {
 } from "../sharedContext.js";
 
 const AX_ID_ATTRIBUTE = "data-koda-browser-ax-id";
+const MAX_PAGE_TEXT = 24000;
 const INTERACTIVE_ROLES = new Set([
   "button",
   "link",
@@ -190,6 +191,36 @@ export async function navigateBrowser(url) {
   return { origin: new URL(page.url()).origin };
 }
 
+export async function getCurrentBrowserPageInfo() {
+  const page = await getSharedBrowserPage();
+  const url = new URL(page.url());
+  url.search = "";
+  url.hash = "";
+  return { url: url.toString(), origin: url.origin, hostname: url.hostname };
+}
+
+export async function readCurrentPageText() {
+  const page = await getSharedBrowserPage();
+  const url = new URL(page.url());
+  if (!["http:", "https:"].includes(url.protocol)) {
+    throw new Error("Open a public HTTP or HTTPS page before reading its content");
+  }
+  await page.waitForFunction(
+    () => Boolean(document.body?.innerText.trim()),
+    null,
+    { timeout: 15000 }
+  );
+  const main = page.locator("main").first();
+  const mainText = (await main.count()) ? await main.innerText() : "";
+  const text = (mainText.trim() || (await page.locator("body").innerText())).trim();
+  if (!text) throw new Error("The current page has no readable text");
+  return {
+    url: await getCurrentBrowserPageInfo().then((info) => info.url),
+    content: text.slice(0, MAX_PAGE_TEXT),
+    truncated: text.length > MAX_PAGE_TEXT,
+  };
+}
+
 export async function readRecentMail(count) {
   const page = await getGmailPage({ openInbox: true });
   const rows = page.locator("tr.zA");
@@ -274,6 +305,8 @@ export const browserSession = {
   clickAccessibilityElement,
   typeIntoAccessibilityElement,
   navigateBrowser,
+  getCurrentBrowserPageInfo,
+  readCurrentPageText,
   readRecentMail,
   createGmailDraft,
   close: closeBrowserSession,

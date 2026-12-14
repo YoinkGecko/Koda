@@ -17,6 +17,16 @@ function createTools({ approved = true, browserSession = {} } = {}) {
         origin: "https://example.com",
         elements: [{ id: 1, role: "button", name: "Open menu" }],
       }),
+      getCurrentBrowserPageInfo: async () => ({
+        url: "https://ai.google.dev/gemini-api/docs/pricing",
+        origin: "https://ai.google.dev",
+        hostname: "ai.google.dev",
+      }),
+      readCurrentPageText: async () => ({
+        url: "https://ai.google.dev/gemini-api/docs/pricing",
+        content: "Public documentation",
+        truncated: false,
+      }),
       describeAccessibilityElement: (id) => ({
         id: Number(id),
         role: "button",
@@ -93,6 +103,42 @@ test("snapshots controls without approval and blocks dangerous clicks", async ()
     /not supported/
   );
   assert.equal(dangerous.approvals.length, 0);
+});
+
+test("reads public documentation only after approval and blocks Gmail page text", async () => {
+  let pageReads = 0;
+  const tools = createTools({
+    browserSession: {
+      readCurrentPageText: async () => {
+        pageReads++;
+        return { url: "https://ai.google.dev/gemini-api/docs/pricing", content: "Prices", truncated: false };
+      },
+    },
+  });
+
+  const result = await tools.tools.execute("browser_read_page");
+  assert.equal(pageReads, 1);
+  assert.equal(result.result.content, "Prices");
+  assert.match(tools.approvals[0].message, /send it to Gemini/);
+
+  const privatePage = createTools({
+    browserSession: {
+      getCurrentBrowserPageInfo: async () => ({
+        url: "https://mail.google.com/mail/u/0/#inbox",
+        origin: "https://mail.google.com",
+        hostname: "mail.google.com",
+      }),
+      readCurrentPageText: async () => {
+        pageReads++;
+      },
+    },
+  });
+  await assert.rejects(
+    privatePage.tools.execute("browser_read_page"),
+    /public, non-account page/
+  );
+  assert.equal(pageReads, 1);
+  assert.equal(privatePage.approvals.length, 0);
 });
 
 test("keeps approved recent Gmail content as a private local result", async () => {

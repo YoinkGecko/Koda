@@ -2,6 +2,15 @@ import { browserSession as defaultBrowserSession } from "./browser-session.js";
 
 const MAX_BROWSER_TEXT = 5000;
 const BLOCKED_CLICK_LABEL = /\b(?:send|delete|trash|archive|submit|pay|purchase|buy|remove)\b/i;
+const PRIVATE_PAGE_HOSTS = new Set([
+  "accounts.google.com",
+  "calendar.google.com",
+  "contacts.google.com",
+  "docs.google.com",
+  "drive.google.com",
+  "mail.google.com",
+  "photos.google.com",
+]);
 
 export const BROWSER_TOOL_DEFINITIONS = [
   {
@@ -14,6 +23,12 @@ export const BROWSER_TOOL_DEFINITIONS = [
     name: "browser_accessibility_snapshot",
     description:
       "Read an accessibility tree of interactive controls on the current page. Gmail message content and dynamic Gmail labels are excluded.",
+    parameters: {},
+  },
+  {
+    name: "browser_read_page",
+    description:
+      "Read visible text from the current public documentation page. Requires approval because page text will be sent to Gemini for summarization. Do not use for private or account pages.",
     parameters: {},
   },
   {
@@ -146,6 +161,22 @@ export function createBrowserTools({
           ok: true,
           result: await browserSession.getAccessibilityTree(),
         };
+      case "browser_read_page": {
+        const pageInfo = await browserSession.getCurrentBrowserPageInfo();
+        if (
+          !pageInfo.url.startsWith("https://") ||
+          PRIVATE_PAGE_HOSTS.has(pageInfo.hostname) ||
+          [...PRIVATE_PAGE_HOSTS].some((host) => pageInfo.hostname.endsWith(`.${host}`))
+        ) {
+          throw new Error("Page text can only be shared from an HTTPS public, non-account page");
+        }
+        return approve(
+          "Approve public page text sharing",
+          `Read the visible text from ${pageInfo.url} and send it to Gemini to answer your request. Approve only for public, non-sensitive pages.`,
+          relatedId,
+          async () => browserSession.readCurrentPageText()
+        );
+      }
       case "browser_click": {
         const element = browserSession.describeAccessibilityElement(rawArgs.elementId);
         if (BLOCKED_CLICK_LABEL.test(element.name)) {
