@@ -33,7 +33,7 @@ test("stores local user and Gemini messages with linked unique IDs", async (t) =
           text: JSON.stringify({
             kind: "final",
             message: "Hello from Gemini",
-            tool: "",
+            tool: "none",
           }),
         }),
       },
@@ -79,7 +79,7 @@ test("recursive file listing runs without approval and feeds results back to Gem
                 : {
                     kind: "final",
                     message: "Found Downloads/subfolder/course.pdf",
-                    tool: "",
+                    tool: "none",
                   }
             ),
           };
@@ -125,7 +125,7 @@ test("file downloads require approval and are invalidated if the file changes", 
                   tool: "download_file",
                   path: "image.jpg",
                 }
-              : { kind: "final", message: "The image is ready.", tool: "" }
+              : { kind: "final", message: "The image is ready.", tool: "none" }
           ),
         }),
       },
@@ -181,7 +181,7 @@ test("a move is not performed until the matching local approval is granted", asy
                   from: "draft.txt",
                   to: "Archive/draft.txt",
                 }
-              : { kind: "final", message: "Moved the draft.", tool: "" }
+              : { kind: "final", message: "Moved the draft.", tool: "none" }
           ),
         }),
       },

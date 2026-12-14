@@ -15,7 +15,7 @@ test("uses registered JSON tools and passes tool results into the next planning 
   };
   const responses = [
     { kind: "tool", message: "", tool: "list_files", path: "", recursive: true },
-    { kind: "final", message: "I found report.pdf", tool: "" },
+    { kind: "final", message: "I found report.pdf", tool: "none" },
   ];
   const prompts = [];
   const agent = createMachineAccessAgent({
@@ -37,7 +37,7 @@ test("uses registered JSON tools and passes tool results into the next planning 
   assert.match(prompts[1].contents, /"path":"report\.pdf"/);
   assert.deepEqual(
     prompts[0].config.responseSchema.properties.tool.enum,
-    ["", "list_files"]
+    ["none", "list_files"]
   );
 });
 
@@ -61,6 +61,46 @@ test("never executes an unregistered tool request", async () => {
     /unregistered machine-access tool/
   );
   assert.equal(executions, 0);
+});
+
+test("recovers from a guessed missing file path by listing its parent folder", async () => {
+  const calls = [];
+  const prompts = [];
+  const responses = [
+    { kind: "tool", message: "", tool: "delete_path", path: "S.S/movies image" },
+    { kind: "tool", message: "", tool: "list_files", path: "S.S", recursive: false },
+    { kind: "final", message: "I found the folder contents. Which image do you mean?", tool: "none" },
+  ];
+  const agent = createMachineAccessAgent({
+    tools: {
+      definitions: [
+        { name: "delete_path", parameters: { path: "path" } },
+        { name: "list_files", parameters: { path: "path", recursive: "boolean" } },
+      ],
+      execute: async (name, args) => {
+        calls.push({ name, args });
+        if (name === "delete_path") {
+          throw Object.assign(new Error("not found"), { code: "ENOENT" });
+        }
+        return { ok: true, result: { results: [{ path: "S.S/movies-poster.jpg" }] } };
+      },
+    },
+    model: "test-model",
+    generateContent: async (request) => {
+      prompts.push(request);
+      return { text: JSON.stringify(responses.shift()) };
+    },
+  });
+
+  const answer = await agent.run({ message: "Open S.S and delete the movies image" });
+
+  assert.match(answer, /Which image/);
+  assert.deepEqual(calls, [
+    { name: "delete_path", args: { path: "S.S/movies image" } },
+    { name: "list_files", args: { path: "S.S", recursive: false } },
+  ]);
+  assert.match(prompts[1].contents, /Tool error 1: The requested Desktop path does not exist/);
+  assert.match(prompts[2].contents, /S\.S\/movies-poster\.jpg/);
 });
 
 test("stops after denied approvals and does not ask Gemini for another action", async () => {
