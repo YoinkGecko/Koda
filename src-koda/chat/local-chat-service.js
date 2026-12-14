@@ -8,6 +8,8 @@ import { log as writeActivityLog } from "../logs/phone-logs.js";
 import { isDesktopFolderListingRequest } from "./desktop-folders.js";
 import { retryGemini503 } from "./gemini-retry.js";
 import { createDesktopTools } from "../machine-access/desktop-tools.js";
+import { createBrowserTools } from "../machine-access/browser-tools.js";
+import { browserSession as defaultBrowserSession } from "../machine-access/browser-session.js";
 import { createMachineAccessAgent } from "../machine-access/machine-agent.js";
 import { resolveDesktopPath } from "../machine-access/desktop-paths.js";
 
@@ -46,6 +48,7 @@ export function createLocalChatService({
   publish = () => {},
   fileRoot,
   desktopRoot = fileRoot,
+  browserSession = defaultBrowserSession,
 } = {}) {
   if (!ai) throw new Error("Missing GEMINI_API_KEY or GOOGLE_API_KEY");
 
@@ -88,7 +91,7 @@ export function createLocalChatService({
     timeoutMs: approvalTimeoutMs,
   });
 
-  const machineTools = createDesktopTools({
+  const desktopTools = createDesktopTools({
     requestApproval,
     logAction,
     rootOverride: desktopRoot,
@@ -108,6 +111,18 @@ export function createLocalChatService({
       };
     },
   });
+  const browserTools = createBrowserTools({
+    requestApproval,
+    logAction,
+    browserSession,
+  });
+  const machineTools = {
+    definitions: [...desktopTools.definitions, ...browserTools.definitions],
+    execute(name, args, relatedId) {
+      const tools = name.startsWith("browser_") ? browserTools : desktopTools;
+      return tools.execute(name, args, relatedId);
+    },
+  };
   const machineAgent = createMachineAccessAgent({
     tools: machineTools,
     generateContent: generateGeminiContent,
@@ -171,7 +186,7 @@ export function createLocalChatService({
         direction: "outgoing",
         message: answer.message,
         attachment: answer.attachment || null,
-        excludeFromGemini,
+        excludeFromGemini: excludeFromGemini || answer.excludeFromGemini === true,
         status: "sent",
         createdAt: new Date().toISOString(),
       });

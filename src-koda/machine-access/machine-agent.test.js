@@ -103,6 +103,40 @@ test("recovers from a guessed missing file path by listing its parent folder", a
   assert.match(prompts[2].contents, /S\.S\/movies-poster\.jpg/);
 });
 
+test("returns private browser results without sending them to Gemini", async () => {
+  let generationCalls = 0;
+  const privateMail = "Private email body";
+  const agent = createMachineAccessAgent({
+    tools: {
+      definitions: [{ name: "browser_read_recent_mail" }],
+      execute: async () => ({
+        ok: true,
+        privateOutput: true,
+        message: privateMail,
+      }),
+    },
+    model: "test-model",
+    generateContent: async () => {
+      generationCalls++;
+      return {
+        text: JSON.stringify({
+          kind: "tool",
+          message: "",
+          tool: "browser_read_recent_mail",
+        }),
+      };
+    },
+  });
+
+  const result = await agent.run({ message: "Show my latest mail" });
+
+  assert.deepEqual(result, {
+    message: privateMail,
+    excludeFromGemini: true,
+  });
+  assert.equal(generationCalls, 1);
+});
+
 test("stops after denied approvals and does not ask Gemini for another action", async () => {
   let calls = 0;
   const agent = createMachineAccessAgent({

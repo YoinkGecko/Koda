@@ -2,6 +2,7 @@
 .env
 .aim
 .aim_gmail
+.commands
 
 /whatsapp-bot/node_modules
 /whatsapp-bot/auth_info

@@ -1,14 +1,31 @@
-import { chromium } from 'playwright';
+import { chromium } from "playwright";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-// 1. Point to a dedicated local folder to store cookies/login state
-const userDataDir = './playwright-chrome-profile';
+const userDataDir = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "playwright-chrome-profile"
+);
+let contextPromise;
 
-const context = await chromium.launchPersistentContext(userDataDir, {
-  headless: false,
-  channel: 'chrome',
-    chromiumSandbox: true, // Re-enables Chrome's security sandbox and removes the warning
-  // Removes the "Chrome is being controlled by automated test software" flag that Google blocks
-  //args: ['--disable-blink-features=AutomationControlled']
-});
+export async function getSharedBrowserContext() {
+  if (!contextPromise) {
+    contextPromise = chromium
+      .launchPersistentContext(userDataDir, {
+        headless: false,
+        channel: "chrome",
+        chromiumSandbox: true,
+      })
+      .catch((error) => {
+        contextPromise = undefined;
+        throw error;
+      });
+  }
+  return contextPromise;
+}
 
-export { context };
+export async function getSharedBrowserPage() {
+  const context = await getSharedBrowserContext();
+  const pages = context.pages();
+  return pages[0] || context.newPage();
+}

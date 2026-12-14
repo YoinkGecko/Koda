@@ -106,6 +106,63 @@ test("recursive file listing runs without approval and feeds results back to Gem
   );
 });
 
+test("keeps local Gmail results out of later Gemini prompts", async (t) => {
+  const directory = await createTempDirectory(t);
+  const prompts = [];
+  let call = 0;
+  const service = createLocalChatService({
+    ai: {
+      models: {
+        generateContent: async (request) => {
+          prompts.push(request);
+          call++;
+          return {
+            text: JSON.stringify(
+              call === 1
+                ? {
+                    kind: "tool",
+                    message: "",
+                    tool: "browser_read_recent_mail",
+                    count: 1,
+                  }
+                : { kind: "final", message: "Ready to help.", tool: "none" }
+            ),
+          };
+        },
+      },
+    },
+    historyPath: path.join(directory, "history.jsonl"),
+    activityPath: path.join(directory, "activity.jsonl"),
+    approvalTimeoutMs: 1000,
+    browserSession: {
+      readRecentMail: async () => [
+        {
+          sender: "Sender",
+          subject: "Private subject",
+          snippet: "Private message contents",
+          date: "Today",
+        },
+      ],
+    },
+  });
+
+  const first = await service.submitMessage("Get my most recent Gmail message");
+  for (let attempt = 0; attempt < 100 && !service.getPendingApprovals().length; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  const [approval] = service.getPendingApprovals();
+  assert.ok(approval);
+  await service.decideApproval(approval.id, "approved");
+  const mailResponse = await waitForOutgoing(service, first.id);
+  assert.match(mailResponse.message, /Private message contents/);
+  assert.equal(mailResponse.excludeFromGemini, true);
+
+  const second = await service.submitMessage("Hi");
+  await waitForOutgoing(service, second.id);
+  assert.equal(prompts.length, 2);
+  assert.doesNotMatch(prompts[1].contents, /Private message contents|Private subject/);
+});
+
 test("file downloads require approval and are invalidated if the file changes", async (t) => {
   const directory = await createTempDirectory(t);
   const nmimsRoot = path.join(directory, "NMIMS");
