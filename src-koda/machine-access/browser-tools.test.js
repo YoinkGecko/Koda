@@ -199,11 +199,13 @@ test("requires explicit approval before creating an unsent Gmail draft", async (
       },
     },
   });
+  const longSubject = "Long subject ".repeat(25);
   const saved = await approved.tools.execute("browser_create_draft", {
     to: "person@example.com",
-    subject: "Hello",
+    subject: longSubject,
     body: "A draft body",
   });
   assert.equal(saved.result.sent, false);
+  assert.equal(createdDraft.subject, longSubject);
   assert.equal(createdDraft.body, "A draft body");
 });

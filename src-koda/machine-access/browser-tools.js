@@ -93,8 +93,8 @@ function validateDraft({ to, subject, body }) {
   ) {
     throw new Error("Provide a valid recipient email address or leave it empty");
   }
-  if (typeof subject !== "string" || subject.length > 250 || /[\u0000-\u0008]/.test(subject)) {
-    throw new Error("Draft subject must be text no longer than 250 characters");
+  if (typeof subject !== "string" || /[\u0000-\u0008]/.test(subject)) {
+    throw new Error("Draft subject must be text");
   }
   if (
     typeof body !== "string" ||
